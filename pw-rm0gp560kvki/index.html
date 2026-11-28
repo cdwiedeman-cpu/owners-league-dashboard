@@ -3894,7 +3894,7 @@ function tvHTML(tv, game){
    week that has already been played. Both get the same objects out of it, because a second copy
    of this loop is a second definition of what a game is -- and the two would drift on the day
    somebody fixes one of them. */
-const PAGE_BUILT = '28 Nov 2026, 4:15 PM AZ';  // filled at render; NOT the same as DATA._built
+const PAGE_BUILT = '28 Nov 2026, 4:38 PM AZ';  // filled at render; NOT the same as DATA._built
 const ESPN_TEAM = {};                 // board name -> {id, pool}, learned from the live feed
 function espnTeamURL(n){
   const e = ESPN_TEAM[n];
@@ -16134,7 +16134,9 @@ function catCols(){
   }
   return out.concat(HAS_POST ? rules.filter(r => r.post_too && r.key !== 'tie').map(r => ({r, ps: true})) : []);
 }
-const colLabel = c => (c.ps ? 'PS ' : '') + c.r.label;
+/* Casey, 28 Nov 2026: "the wins column, I think we need to relabel that one as reg wins for
+   regular season wins." Every playoff, bowl and title-game win has its own column now. */
+const colLabel = c => (c.ps ? 'PS ' : '') + (c.r.key === 'win' && !c.ps ? 'Reg Wins' : c.r.label);
 /* What this column is worth for one team: the REGULAR-SEASON share on a plain column, the
    POSTSEASON share on a PS one. Split so that neither is counted twice and their sum is the
    category's whole season. undefined = unknown, null = this pool cannot earn it. */
@@ -16465,7 +16467,7 @@ function summaryCard(o){
   const head = cats.map(c => {
     const r = c.r;
     const where = c.ps ? 'Earned in a POSTSEASON game, so it is counted in the Post total and not in any quarter.'
-      : c.gw ? 'The same 1.0 win any game pays, shown on its own so the Win column is the regular season. It is counted inside the quarter the game is played in.'
+      : c.gw ? 'The same 1.0 win any game pays, shown on its own so the Reg Wins column is the regular season only. It is counted inside the quarter the game is played in.'
       : r.key === 'win' ? 'Regular-season wins. A playoff, bowl or title game win has a column of its own. Counted inside the quarter of the game.'
       : r.bucket === 'weekly' ? 'Counted inside the quarter of the game that earned it, postseason games included.'
       : r.with_game ? 'Paid with its game, so it is counted inside the quarter that game is played in.'
