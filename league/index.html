@@ -3894,7 +3894,7 @@ function tvHTML(tv, game){
    week that has already been played. Both get the same objects out of it, because a second copy
    of this loop is a second definition of what a game is -- and the two would drift on the day
    somebody fixes one of them. */
-const PAGE_BUILT = '01 Dec 2026, 9:29 PM AZ';  // filled at render; NOT the same as DATA._built
+const PAGE_BUILT = '05 Dec 2026, 4:46 PM AZ';  // filled at render; NOT the same as DATA._built
 const ESPN_TEAM = {};                 // board name -> {id, pool}, learned from the live feed
 function espnTeamURL(n){
   const e = ESPN_TEAM[n];
@@ -4148,8 +4148,7 @@ async function loadWeek(w){
   const jobs = [];
   for (const [d, pools] of dayPools)
     for (const pool of pools)
-      jobs.push(fetch(espnDayURL(pool, d), {cache: 'no-store'})
-        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      jobs.push(espnGet(espnDayURL(pool, d))
         .then(j => ingestEvents(pool, j, out, unmatched))
         .catch(e => errs.push(`${pool} ${d}: ${e.message}`)));
   await Promise.all(jobs);
@@ -4218,8 +4217,7 @@ async function loadScores(){
   const jobs = [];
   for (const [d, pools] of liveDayPools())
     for (const pool of pools)
-      jobs.push(fetch(espnDayURL(pool, d), {cache: 'no-store'})
-        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      jobs.push(espnGet(espnDayURL(pool, d))
         .then(j => ingestEvents(pool, j, out, unmatched))
         .catch(e => errs.push(`${pool} ${d}: ${e.message}`)));
   await Promise.all(jobs);
@@ -4643,6 +4641,7 @@ function renderScores(){
       <div class="empty"><p>This page asks ESPN for scores directly and could not reach it
       (${FETCH_ERR.map(e=>e.split(':')[0]).join(', ')} failed). Live scores need an internet
       connection.</p>
+      <p class="d">What came back: ${esc([...new Set(FETCH_ERR.map(e => e.slice(e.indexOf(':') + 1).trim()))].join(' · '))}</p>
       <p>Below is what this file was built with on <b>${DATA._built}</b>: the fixtures, plus a
       score for every game whose result was verified at build time. A past game showing dashes
       is one this file does not have the result for — the build cannot reach ESPN either, and an
@@ -8676,10 +8675,28 @@ const ESPN_STATE = {fbs: 'idle', fcs: 'idle', rank: 'idle'};
 const ESPN_WHY   = {fbs: null, fcs: null, rank: null};
 const ESPN_WHEN  = {fbs: null, fcs: null, rank: null};
 
+/* ONE ROAD TO ESPN, AND IT TRIES TWICE. Bob, 4 Dec 2026, for Chad Muszynski: the app "has
+   stopped updating ... He gets an offline message and blank scores". The live board asks ESPN 21
+   times a minute and the standings 61 times on opening, all at once, and ONE request that failed
+   switched the whole board to the offline card. A request that drops or is told to slow down
+   (429, or ESPN's own 5xx) is asked again once after a short pause. Anything else is a real
+   answer and is reported as it came. */
 async function espnGet(url){
-  const r = await fetch(url, {cache: 'no-store'});
-  if (!r.ok) throw new Error('ESPN answered HTTP ' + r.status + '.');
-  return r.json();
+  const once = async () => {
+    const r = await fetch(url, {cache: 'no-store'});
+    if (!r.ok){
+      const e = new Error('ESPN answered HTTP ' + r.status + '.');
+      e.retry = r.status === 429 || r.status >= 500;
+      throw e;
+    }
+    return r.json();
+  };
+  try { return await once(); }
+  catch (e){
+    if (e && e.retry === false) throw e;
+    await new Promise(res => setTimeout(res, 1200 + Math.random() * 800));
+    return once();
+  }
 }
 
 /* ---- THE NEWEST FCS POLL ESPN HAS ACTUALLY PUBLISHED ---------------------------------------
@@ -10982,7 +10999,7 @@ async function loadSeason(){
     }
   }
 
-  SEASON_PROGRESS = `asking ESPN for ${jobs.length} week-scoreboards…`;
+  SEASON_PROGRESS = 'Loading this season\'s results from ESPN…';
   renderStandings();
   const pts = new Map(), rec = new Map(), errs = [];
   /* ONE GAME, SCORED ONCE. Casey, 4 Sep 2026: "Why do you have minnesota with 3 points. They
@@ -11002,9 +11019,7 @@ async function loadSeason(){
   let ok = 0;
   await Promise.all(jobs.map(async ([pool, w, url, isPost]) => {
     try {
-      const r = await fetch(url, {cache: 'no-store'});
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
+      const j = await espnGet(url);
       ok++;
       for (const ev of (j.events || [])){
         const c = (ev.competitions || [])[0]; if (!c) continue;
