@@ -6,7 +6,7 @@
  * Editing this file means the next build silently throws your change away.
  */
 
-const WORKER_BUILD = {id: 'dc56efadc9ef', at: '2026-11-10 06:21 UTC'};
+const WORKER_BUILD = {id: '0d70bf6ed65b', at: '2026-12-08 06:02 UTC'};
 
 
 /* ===== peloton.js ===== */
@@ -1174,16 +1174,30 @@ async function whois(env, given) {
  * things on the night, and a permission that can lock them out is worse than no permission.
  */
 const DRAFT_DIVS_ALL = ['PFD', 'VFD', 'SFD'];
+/* ---- A THIRD KIND OF DRAFTER: AN OWNER WHO MAKES THEIR OWN PICKS AND NOBODY ELSE'S --------
+ * Casey, 10 Dec 2026: "we may have some people remote that are not at the location where we're
+ * drafting ... We should have the ability to give people the ability to either, just view the
+ * draft, or they can draft for themselves and only get to press the draft button at their pick."
+ * Stored as `drafts: 'OWN'` and answered as 'own'. Their division is the seat's own division.
+ * The person in the room keeps the division and can still make a remote owner's pick for them.
+ * THE LEAGUE IS WHAT ENFORCES IT: `draftpick` refuses an 'own' drafter's pick unless their own
+ * seat is on the clock, and every other draft write refuses them outright. */
+const DRAFT_OWN = 'OWN';
 function draftsFor(who) {
   if (!who || who.dead) return '';
   if (isCommish(who)) return 'any';
   const g = String(who.drafts || '');
+  if (g === DRAFT_OWN) return 'own';
   return DRAFT_DIVS_ALL.indexOf(g) >= 0 ? g : '';
 }
 const mayDraft = (who, div) => {
   const g = draftsFor(who);
+  if (g === 'own') return !!who && who.div === div;
   return g === 'any' || (!!g && g === div);
 };
+/* WHAT AN 'own' DRAFTER IS TOLD WHEN THEY TRY ANYTHING BUT THEIR OWN PICK. */
+const OWN_ONLY_NOTE = 'you make your own picks and nothing else. Ask the person drafting for '
+                    + 'your division. Nothing was written.';
 
 /* WHERE ONE PERSON'S OWN SETTINGS LIVE. Built from the sign-in and nothing else. */
 const prefsKey = (who) => 'prefs|' + who.div + '|' + who.seat + '|' + who.member;
@@ -1801,7 +1815,7 @@ async function handle(request, env) {
        something. A page that is handed the boards and told separately that it may not use them
        has published the draft to somebody who is not in it. */
     const may = draftsFor(who);
-    const mine = may === 'any' ? DRAFT_DIVS : (may ? [may] : []);
+    const mine = may === 'any' ? DRAFT_DIVS : may === 'own' ? [who.div] : (may ? [may] : []);
     const boards = {};
     for (const d of mine) boards[d] = draftOut(await readDraft(env, d));
     /* ---- THE NINE NAMES COME FROM THE ACCESS LIST, WHICH IS WHERE THEY ARE MANAGED --------
@@ -1895,7 +1909,8 @@ async function handle(request, env) {
     if (!mayDraft(who, div)) {
       const g = draftsFor(who);
       return out({ok: false, why: 'notyours', note: g
-        ? 'you are typing ' + g + ', not ' + div + '. Nothing was written.'
+        ? 'you are drafting for ' + (g === 'own' ? who.div : g) + ', not ' + div
+          + '. Nothing was written.'
         : 'the draft has not been given to you, so nothing was written. Ask the commissioner.'});
     }
     for (let tries = 0; tries < 4; tries++) {
@@ -2084,6 +2099,16 @@ async function handle(request, env) {
         return 'the draw order for this round has not been entered yet, so nobody is on the '
              + 'clock';
       }
+      /* AN OWNER WHO DRAFTS THEIR OWN PICKS MAY PICK ONLY WHEN THEIR OWN SEAT IS ON THE CLOCK,
+         and never out of turn. The seat on the clock is the draw's, not the page's. */
+      if (draftsFor(who) === 'own') {
+        const onClock = slot ? (rec.owners || [])[slot.owner] : null;
+        if (seat != null && seat !== '') return OWN_ONLY_NOTE;
+        if (!onClock || onClock !== who.seat) {
+          return 'it is not your pick' + (onClock ? '. ' + onClock + ' is on the clock' : '')
+               + ', so nothing was written';
+        }
+      }
       const why = Peloton.draftCheck(rec.picks || [], n, team, poolOf);
       if (why) return why;
       rec.picks = rec.picks || [];
@@ -2098,6 +2123,7 @@ async function handle(request, env) {
   }
 
   if (fn === 'draftundo') {
+    if (draftsFor(who) === 'own') return out({ok: false, why: 'notyours', note: OWN_ONLY_NOTE});
     const div = String(p('div') || '');
     const team = p('team') == null ? null : String(p('team'));
     let took = null;
@@ -2120,6 +2146,7 @@ async function handle(request, env) {
   }
 
   if (fn === 'draftset') {
+    if (draftsFor(who) === 'own') return out({ok: false, why: 'notyours', note: OWN_ONLY_NOTE});
     const div = String(p('div') || '');
     const owners = p('owners');
     const block = p('block');
@@ -2162,6 +2189,7 @@ async function handle(request, env) {
   }
 
   if (fn === 'draftreset') {
+    if (draftsFor(who) === 'own') return out({ok: false, why: 'notyours', note: OWN_ONLY_NOTE});
     const div = String(p('div') || '');
     return draftWrite(env, div, p('baseSeq'), async (rec) => {
       /* THE OWNERS SURVIVE A RESET. They are the same nine every year and retyping them is the
@@ -2174,6 +2202,7 @@ async function handle(request, env) {
   }
 
   if (fn === 'drafttypist') {
+    if (draftsFor(who) === 'own') return out({ok: false, why: 'notyours', note: OWN_ONLY_NOTE});
     /* WHO TYPES IS CLAIMED, NOT CONFIGURED, and the page says who holds each division. Nobody
        has to be set up in advance and a typist whose phone dies can hand over. */
     const div = String(p('div') || '');
@@ -2320,13 +2349,15 @@ async function handle(request, env) {
       const drafts = p('drafts');
       if (drafts != null) {
         const want = String(drafts).trim().toUpperCase();
-        if (want && DRAFT_DIVS_ALL.indexOf(want) < 0) {
+        if (want && want !== DRAFT_OWN && DRAFT_DIVS_ALL.indexOf(want) < 0) {
           return out({ ok: false, why: 'nodiv',
-                       note: 'the draft is granted for one division, or for none' });
+                       note: 'the draft is granted for one division, for their own picks, or '
+                           + 'for none' });
         }
         if (String(m.drafts || '') !== want) {
-          said.push(want ? memberLabel(m) + ' may type the ' + want + ' draft'
-                         : memberLabel(m) + ' may no longer type a draft');
+          said.push(want === DRAFT_OWN ? memberLabel(m) + ' drafts their own picks'
+                  : want ? memberLabel(m) + ' drafts for ' + want
+                         : memberLabel(m) + ' no longer drafts');
         }
         m.drafts = want;
       }
