@@ -3894,7 +3894,7 @@ function tvHTML(tv, game){
    week that has already been played. Both get the same objects out of it, because a second copy
    of this loop is a second definition of what a game is -- and the two would drift on the day
    somebody fixes one of them. */
-const PAGE_BUILT = '07 Dec 2026, 9:25 PM AZ';  // filled at render; NOT the same as DATA._built
+const PAGE_BUILT = '13 Dec 2026, 10:49 AM AZ';  // filled at render; NOT the same as DATA._built
 const ESPN_TEAM = {};                 // board name -> {id, pool}, learned from the live feed
 function espnTeamURL(n){
   const e = ESPN_TEAM[n];
@@ -4130,12 +4130,37 @@ function weekDates(w){
   return out;
 }
 
+/* ---- ONE DAY OF COLLEGE GAMES IS ASKED FOR AS REGULAR SEASON, AND THE BOWLS SEPARATELY -----
+ * Casey, 12 Dec 2026, from Bob: the FCS scores for this week showed "next week's playoff games
+ * and the South Carolina State score, but not this week's FCS playoff scores".
+ * Once ESPN's college calendar has reached its postseason, a request for a DATE is answered with
+ * the whole postseason -- every bowl, the FCS semifinals and the title games -- whatever date was
+ * asked for. The FCS quarterfinals and Army against Navy are filed under ESPN's regular season,
+ * so they were never in that answer. Asking for the regular season by date gets exactly that
+ * day's regular-season games, playoffs included, all year. The bowls come from espnPostURLs()
+ * and are kept only on the days the board is showing. */
 function espnDayURL(pool, iso){
   const d = iso.replace(/-/g, '');
   return pool === 'NFL'
     ? `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=${d}`
     : `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=${
-        pool === 'FBS' ? 80 : 81}&limit=400&dates=${d}`;
+        pool === 'FBS' ? 80 : 81}&limit=400&seasontype=2&dates=${d}`;
+}
+/* THE COLLEGE POSTSEASON, asked for only when the days on the board reach past conference
+   championship weekend. ESPN files every bowl, the Celebration Bowl and the FCS semifinals and
+   final under postseason week 1, and the College Football Playoff under week 999. */
+function espnPostURLs(days){
+  const end = cal('conf_champ_weekend_end');
+  if (!end || !days.some(d => d > end)) return [];
+  const yr = (DATA.calendar || {}).season || DATA.season || String(days[0]).slice(0, 4);
+  const u = (g, w) => `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=${
+    g}&limit=400&seasontype=3&week=${w}&dates=${yr}`;
+  return [['FBS', u(80, 1)], ['FBS', u(80, 999)], ['FCS', u(81, 1)]];
+}
+/* KEEP ONLY THE GAMES PLAYED ON THE DAYS ASKED FOR, in Arizona time. */
+function onDays(j, days){
+  const set = new Set(days);
+  return Object.assign({}, j, {events: (j.events || []).filter(e => set.has(dayOf(e.date)))});
 }
 
 async function loadWeek(w){
@@ -4151,6 +4176,11 @@ async function loadWeek(w){
       jobs.push(espnGet(espnDayURL(pool, d))
         .then(j => ingestEvents(pool, j, out, unmatched))
         .catch(e => errs.push(`${pool} ${d}: ${e.message}`)));
+  const wdays = dayPools.map(x => x[0]);
+  for (const [pool, url] of espnPostURLs(wdays))
+    jobs.push(espnGet(url)
+      .then(j => ingestEvents(pool, onDays(j, wdays), out, unmatched))
+      .catch(e => errs.push(`${pool} postseason: ${e.message}`)));
   await Promise.all(jobs);
   /* THE SAME GAME ARRIVES TWICE -- an FBS-v-FCS game is on both group listings. */
   const games = dedupeGames(out);
@@ -4215,11 +4245,17 @@ async function loadScores(){
      away." A fact that can change while the data sits still is asked at render time, from the
      one definition (isMine). ESPN's event id rides along so a game can open its Gamecast. */
   const jobs = [];
-  for (const [d, pools] of liveDayPools())
+  const ldp = liveDayPools();
+  for (const [d, pools] of ldp)
     for (const pool of pools)
       jobs.push(espnGet(espnDayURL(pool, d))
         .then(j => ingestEvents(pool, j, out, unmatched))
         .catch(e => errs.push(`${pool} ${d}: ${e.message}`)));
+  const ldays = ldp.map(x => x[0]);
+  for (const [pool, url] of espnPostURLs(ldays))
+    jobs.push(espnGet(url)
+      .then(j => ingestEvents(pool, onDays(j, ldays), out, unmatched))
+      .catch(e => errs.push(`${pool} postseason: ${e.message}`)));
   await Promise.all(jobs);
   const deduped = dedupeGames(out);
   /* A team that failed to resolve in one listing but succeeded in the other is NOT unmatched. */
